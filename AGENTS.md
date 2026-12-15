@@ -1,12 +1,12 @@
 # AGENTS.md
 
-ခေါက်ဆွဲသုပ် is a team food-ordering app built with TanStack Start on Netlify, using Netlify Database (Postgres) through Drizzle ORM.
+ခေါက်ဆွဲသုပ် is a team food-ordering app built with TanStack Start on Vercel, using Neon Postgres through Drizzle ORM.
 
 ## Architecture
 
 - `db/schema.ts`: Drizzle schema. Tables: `shops`, `menu_items`, `addons`, `people`, `plans`, `orders` (unique per plan+person), `order_items` (snapshot of name, unit price and chosen add-ons as JSON), and `admin_sessions`.
-- `db/index.ts`: Drizzle client (`drizzle-orm/netlify-db`, needs the `@beta` drizzle packages).
-- `netlify/database/migrations/`: generated migrations. Don't edit applied ones. Run `npx drizzle-kit generate --name <name>` after schema changes.
+- `db/index.ts`: Drizzle client (`drizzle-orm/node-postgres`) using `DATABASE_URL`.
+- `db/migrations/`: generated migrations. Don't edit applied ones. Run `pnpm exec drizzle-kit generate --name <name>` after schema changes. Deploys run `pnpm db:migrate` before the Vite build.
 - `src/lib/api.functions.ts`: **all** server functions (admin auth, CRUD, share-link reads, placing orders). Every admin mutation calls `requireAdmin()`. Prices are always recomputed on the server in `placeOrder`.
 - `src/lib/format.ts`: currency (Ks), date helpers, the `useNow` ticking clock, countdown messages (`funnyMessage`), and `dishEmoji`.
 - `src/routes/index.tsx`: landing page.

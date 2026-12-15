@@ -1,0 +1,11 @@
+# Local Netlify folder
+.netlify
+
+node_modules/
+
+# Vercel
+.vercel
+.env
+.env*.local
+.env*
+.output

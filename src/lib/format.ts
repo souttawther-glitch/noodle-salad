@@ -4,8 +4,9 @@ export function formatKs(amount: number) {
   return `${amount.toLocaleString('en-US')} Ks`
 }
 
-export function img(path: string, width: number) {
-  return `/.netlify/images?url=${encodeURIComponent(path)}&w=${width}&fm=webp`
+/** Public file path. The width argument is kept so existing call sites stay the same. */
+export function img(path: string, _width: number) {
+  return path
 }
 
 /** Current time, ticking every `ms`. `null` during SSR and the first client render. */

@@ -13,16 +13,16 @@ A friendly, mobile-first food ordering app for an office lunch run. An admin set
 
 ## Tech
 
-- TanStack Start (React 19) with server functions, on Netlify
-- Netlify Database (Postgres) with Drizzle ORM
+- TanStack Start (React 19) with server functions, on Vercel
+- Postgres (Neon, connected from Vercel) with Drizzle ORM
 - Tailwind CSS 4 and shadcn/ui components
-- Images generated once and served through Netlify Image CDN
 
 ## Run locally
 
 ```bash
 pnpm install
-netlify dev
+vercel env pull .env.local
+pnpm dev
 ```
 
-Database migrations live in `netlify/database/migrations/` and are applied automatically on deploy. After changing `db/schema.ts`, run `npx drizzle-kit generate --name <change_name>`.
+Database migrations live in `db/migrations/` and run on each Vercel deploy. After changing `db/schema.ts`, run `pnpm exec drizzle-kit generate --name <change_name>`.
