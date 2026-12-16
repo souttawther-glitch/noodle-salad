@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Pencil, Plus, Store, Trash2, X } from 'lucide-react'
 
@@ -14,8 +14,8 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { deleteMenuItem, deleteShop, saveMenuItem, saveShop } from '@/lib/api.functions'
-import type { MenuItem, Shop } from '@/lib/api.functions'
+import { deleteAddon, deleteMenuItem, deleteShop, saveAddon, saveMenuItem, saveShop } from '@/lib/api.functions'
+import type { MenuAddon, MenuItem, Shop } from '@/lib/api.functions'
 import { dishEmoji, formatKs } from '@/lib/format'
 import { ConfirmDialog } from './confirm-dialog'
 import { useAction } from './use-action'
@@ -82,7 +82,7 @@ function ShopCard({ shop }: { shop: Shop }) {
             </Button>
           }
           title={`Delete ${shop.name}?`}
-          description="Its menu and add-ons go too. Orders already placed keep their dish names and prices."
+          description="Its menu and add-on list go too. Orders already placed keep their dish names and prices."
           onConfirm={() => run(() => deleteShop({ data: { id: shop.id } }), 'Shop deleted')}
         />
       </header>
@@ -106,7 +106,7 @@ function ShopCard({ shop }: { shop: Shop }) {
               </div>
               <span className="text-sm font-bold whitespace-nowrap text-primary">{formatKs(item.price)}</span>
               <MenuItemDialog
-                shopId={shop.id}
+                shop={shop}
                 item={item}
                 trigger={
                   <Button variant="ghost" size="icon-sm" aria-label={`Edit ${item.name}`}>
@@ -129,14 +129,172 @@ function ShopCard({ shop }: { shop: Shop }) {
         </ul>
       )}
       <MenuItemDialog
-        shopId={shop.id}
+        shop={shop}
         trigger={
           <Button variant="secondary" className="w-full">
             <Plus /> Add dish
           </Button>
         }
       />
+      <AddonSection shop={shop} />
     </section>
+  )
+}
+
+function AddonSection({ shop }: { shop: Shop }) {
+  const [name, setName] = useState('')
+  const [price, setPrice] = useState('')
+  const { run, pending } = useAction()
+
+  async function add(e: React.FormEvent) {
+    e.preventDefault()
+    if (!name.trim()) return
+    const p = Number(price || 0)
+    try {
+      await run(
+        () => saveAddon({ data: { shopId: shop.id, name, price: Math.max(0, Math.round(p)) } }),
+        `${name.trim()} added to add-ons`,
+      )
+      setName('')
+      setPrice('')
+    } catch {
+      /* toasted */
+    }
+  }
+
+  return (
+    <div className="mt-5 border-t border-border pt-4">
+      <h4 className="font-display text-lg font-extrabold">Add-ons</h4>
+      <p className="mb-3 text-sm text-muted-foreground">
+        Create them once for this shop, then assign them when you add or edit a dish.
+      </p>
+      {shop.addons.length === 0 ? (
+        <p className="mb-3 rounded-2xl bg-muted p-3 text-sm text-muted-foreground">No add-ons yet.</p>
+      ) : (
+        <ul className="mb-3 divide-y divide-border rounded-2xl ring-1 ring-border">
+          {shop.addons.map((addon) => {
+            const usedOn = shop.menu.filter((item) => item.addons.some((a) => a.id === addon.id)).length
+            return (
+              <li key={addon.id} className="flex items-center gap-3 p-3">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-bold">{addon.name}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {usedOn === 0 ? 'Not assigned to a dish yet' : `On ${usedOn} dish${usedOn === 1 ? '' : 'es'}`}
+                  </p>
+                </div>
+                <span className="text-sm font-bold whitespace-nowrap text-primary">+{formatKs(addon.price)}</span>
+                <AddonDialog
+                  shopId={shop.id}
+                  addon={addon}
+                  trigger={
+                    <Button variant="ghost" size="icon-sm" aria-label={`Edit ${addon.name}`}>
+                      <Pencil />
+                    </Button>
+                  }
+                />
+                <ConfirmDialog
+                  trigger={
+                    <Button variant="ghost" size="icon-sm" aria-label={`Delete ${addon.name}`} className="text-destructive">
+                      <Trash2 />
+                    </Button>
+                  }
+                  title={`Remove ${addon.name}?`}
+                  description="It comes off every dish that offers it. Orders already placed keep the add-on they chose."
+                  onConfirm={() => run(() => deleteAddon({ data: { id: addon.id } }), 'Add-on removed')}
+                />
+              </li>
+            )
+          })}
+        </ul>
+      )}
+      <form onSubmit={add} className="grid grid-cols-[1fr_6.5rem_auto] gap-2">
+        <Input
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="Fried egg"
+          aria-label={`New add-on for ${shop.name}`}
+        />
+        <Input
+          value={price}
+          onChange={(e) => setPrice(e.target.value.replace(/[^\d]/g, ''))}
+          inputMode="numeric"
+          placeholder="+500"
+          aria-label="New add-on price"
+        />
+        <Button type="submit" disabled={pending || !name.trim()} aria-label="Add add-on">
+          <Plus />
+        </Button>
+      </form>
+    </div>
+  )
+}
+
+function AddonDialog({
+  shopId,
+  addon,
+  trigger,
+}: {
+  shopId: number
+  addon: MenuAddon
+  trigger: ReactNode
+}) {
+  const [open, setOpen] = useState(false)
+  const [name, setName] = useState(addon.name)
+  const [price, setPrice] = useState(String(addon.price))
+  const { run, pending } = useAction()
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(o) => {
+        setOpen(o)
+        if (o) {
+          setName(addon.name)
+          setPrice(String(addon.price))
+        }
+      }}
+    >
+      <DialogTrigger asChild>{trigger}</DialogTrigger>
+      <DialogContent className="rounded-3xl">
+        <form
+          className="space-y-4"
+          onSubmit={async (e) => {
+            e.preventDefault()
+            if (!name.trim()) return
+            try {
+              await run(
+                () =>
+                  saveAddon({
+                    data: { id: addon.id, shopId, name, price: Math.max(0, Math.round(Number(price || 0))) },
+                  }),
+                'Add-on updated',
+              )
+              setOpen(false)
+            } catch {
+              /* toasted */
+            }
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle className="font-display text-xl font-extrabold">Edit add-on</DialogTitle>
+            <DialogDescription>Price changes apply the next time someone orders.</DialogDescription>
+          </DialogHeader>
+          <div className="grid grid-cols-[1fr_8rem] gap-3">
+            <Input value={name} onChange={(e) => setName(e.target.value)} aria-label="Add-on name" />
+            <Input
+              value={price}
+              onChange={(e) => setPrice(e.target.value.replace(/[^\d]/g, ''))}
+              inputMode="numeric"
+              aria-label="Add-on price"
+            />
+          </div>
+          <DialogFooter>
+            <Button type="submit" disabled={pending || !name.trim()}>
+              Save
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   )
 }
 
@@ -186,21 +344,19 @@ function RenameShop({ shop }: { shop: Shop }) {
   )
 }
 
-type AddonDraft = { key: number; name: string; price: string }
-
 function MenuItemDialog({
-  shopId,
+  shop,
   item,
   trigger,
 }: {
-  shopId: number
+  shop: Shop
   item?: MenuItem
   trigger: ReactNode
 }) {
   const [open, setOpen] = useState(false)
   const [name, setName] = useState('')
   const [price, setPrice] = useState('')
-  const [addons, setAddons] = useState<AddonDraft[]>([])
+  const [addonIds, setAddonIds] = useState<number[]>([])
   const [error, setError] = useState('')
   const [keepAdding, setKeepAdding] = useState(false)
   const { run, pending } = useAction()
@@ -209,9 +365,7 @@ function MenuItemDialog({
     setError('')
     setName(item?.name ?? '')
     setPrice(item ? String(item.price) : '')
-    setAddons(
-      item?.addons.map((a, i) => ({ key: i, name: a.name, price: String(a.price) })) ?? [],
-    )
+    setAddonIds(item?.addons.map((a) => a.id) ?? [])
   }
   useEffect(() => {
     if (open) reset()
@@ -223,22 +377,19 @@ function MenuItemDialog({
     if (!name.trim()) return setError('Dish name is required.')
     const p = Number(price || 0)
     if (!Number.isFinite(p) || p < 0) return setError('Price must be a number.')
-    const cleanAddons = addons
-      .filter((a) => a.name.trim())
-      .map((a) => ({ name: a.name.trim(), price: Math.max(0, Math.round(Number(a.price || 0))) }))
     try {
       await run(
         () =>
           saveMenuItem({
-            data: { id: item?.id, shopId, name, price: Math.round(p), addons: cleanAddons },
+            data: { id: item?.id, shopId: shop.id, name, price: Math.round(p), addonIds },
           }),
         item ? 'Dish updated' : `${name.trim()} added to the menu 🍽️`,
       )
       if (!item && keepAdding) {
         setName('')
         setPrice('')
-        setAddons([])
-        document.getElementById(`dish-name-${shopId}`)?.focus()
+        setAddonIds([])
+        document.getElementById(`dish-name-${shop.id}`)?.focus()
       } else setOpen(false)
     } catch {
       /* toasted */
@@ -258,9 +409,9 @@ function MenuItemDialog({
           </DialogHeader>
           <div className="grid grid-cols-[1fr_8rem] gap-3">
             <div className="space-y-1.5">
-              <Label htmlFor={`dish-name-${shopId}`}>Dish name</Label>
+              <Label htmlFor={`dish-name-${shop.id}`}>Dish name</Label>
               <Input
-                id={`dish-name-${shopId}`}
+                id={`dish-name-${shop.id}`}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="ခေါက်ဆွဲသုပ်"
@@ -268,9 +419,9 @@ function MenuItemDialog({
               />
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor={`dish-price-${shopId}`}>Price (Ks)</Label>
+              <Label htmlFor={`dish-price-${shop.id}`}>Price (Ks)</Label>
               <Input
-                id={`dish-price-${shopId}`}
+                id={`dish-price-${shop.id}`}
                 value={price}
                 onChange={(e) => setPrice(e.target.value.replace(/[^\d]/g, ''))}
                 inputMode="numeric"
@@ -279,49 +430,12 @@ function MenuItemDialog({
             </div>
           </div>
 
-          <div className="space-y-2">
-            <p className="text-sm font-medium">Add-ons</p>
-            {addons.map((a, idx) => (
-              <div key={a.key} className="grid grid-cols-[1fr_6.5rem_auto] gap-2">
-                <Input
-                  value={a.name}
-                  onChange={(e) =>
-                    setAddons((list) => list.map((x) => (x.key === a.key ? { ...x, name: e.target.value } : x)))
-                  }
-                  placeholder={idx === 0 ? 'Fried egg' : 'Add-on name'}
-                  aria-label={`Add-on ${idx + 1} name`}
-                />
-                <Input
-                  value={a.price}
-                  onChange={(e) =>
-                    setAddons((list) =>
-                      list.map((x) => (x.key === a.key ? { ...x, price: e.target.value.replace(/[^\d]/g, '') } : x)),
-                    )
-                  }
-                  inputMode="numeric"
-                  placeholder="+500"
-                  aria-label={`Add-on ${idx + 1} price`}
-                />
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-lg"
-                  aria-label={`Remove add-on ${idx + 1}`}
-                  onClick={() => setAddons((list) => list.filter((x) => x.key !== a.key))}
-                >
-                  <X />
-                </Button>
-              </div>
-            ))}
-            <Button
-              type="button"
-              variant="outline"
-              className="w-full border-dashed"
-              onClick={() => setAddons((list) => [...list, { key: Date.now(), name: '', price: '' }])}
-            >
-              <Plus /> Add an add-on
-            </Button>
-          </div>
+          <AddonPicker
+            inputId={`addon-search-${shop.id}-${item?.id ?? 'new'}`}
+            catalog={shop.addons}
+            selectedIds={addonIds}
+            onChange={setAddonIds}
+          />
 
           {error && (
             <p role="alert" className="rounded-xl bg-destructive/10 px-3 py-2 text-sm font-semibold text-destructive">
@@ -347,5 +461,107 @@ function MenuItemDialog({
         </form>
       </DialogContent>
     </Dialog>
+  )
+}
+
+function AddonPicker({
+  inputId,
+  catalog,
+  selectedIds,
+  onChange,
+}: {
+  inputId: string
+  catalog: MenuAddon[]
+  selectedIds: number[]
+  onChange: (ids: number[]) => void
+}) {
+  const [query, setQuery] = useState('')
+  const [open, setOpen] = useState(false)
+  const selected = catalog.filter((addon) => selectedIds.includes(addon.id))
+  const matches = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    return catalog.filter(
+      (addon) => !selectedIds.includes(addon.id) && (!q || addon.name.toLowerCase().includes(q)),
+    )
+  }, [catalog, query, selectedIds])
+
+  function assign(id: number) {
+    onChange([...selectedIds, id])
+    setQuery('')
+    setOpen(true)
+  }
+
+  return (
+    <div className="space-y-2">
+      <Label htmlFor={inputId}>Assign add-ons</Label>
+      {selected.length > 0 && (
+        <ul className="flex flex-wrap gap-2">
+          {selected.map((addon) => (
+            <li key={addon.id}>
+              <button
+                type="button"
+                className="inline-flex items-center gap-1 rounded-full bg-secondary px-3 py-1 text-sm font-semibold"
+                onClick={() => onChange(selectedIds.filter((id) => id !== addon.id))}
+              >
+                {addon.name}
+                <span className="text-muted-foreground">+{addon.price}</span>
+                <X className="size-3.5" />
+                <span className="sr-only">Remove {addon.name}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="relative">
+        <Input
+          id={inputId}
+          value={query}
+          role="combobox"
+          aria-expanded={open}
+          aria-controls={`${inputId}-list`}
+          autoComplete="off"
+          placeholder={catalog.length === 0 ? 'Create add-ons in the shop list first' : 'Search add-ons'}
+          disabled={catalog.length === 0}
+          onFocus={() => setOpen(true)}
+          onBlur={() => setOpen(false)}
+          onChange={(e) => {
+            setQuery(e.target.value)
+            setOpen(true)
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && matches[0]) {
+              e.preventDefault()
+              assign(matches[0].id)
+            }
+            if (e.key === 'Escape') setOpen(false)
+          }}
+        />
+        {open && catalog.length > 0 && (
+          <ul
+            id={`${inputId}-list`}
+            role="listbox"
+            className="absolute z-20 mt-1 max-h-48 w-full overflow-y-auto rounded-2xl bg-popover p-1 shadow-lg ring-1 ring-border"
+          >
+            {matches.length === 0 ? (
+              <li className="px-3 py-2 text-sm text-muted-foreground">No matching add-ons.</li>
+            ) : (
+              matches.map((addon) => (
+                <li key={addon.id} role="option" aria-selected={false}>
+                  <button
+                    type="button"
+                    className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-sm font-semibold hover:bg-secondary"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => assign(addon.id)}
+                  >
+                    <span>{addon.name}</span>
+                    <span className="text-muted-foreground">+{formatKs(addon.price)}</span>
+                  </button>
+                </li>
+              ))
+            )}
+          </ul>
+        )}
+      </div>
+    </div>
   )
 }

@@ -3,6 +3,7 @@ import {
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   serial,
   text,
   timestamp,
@@ -27,12 +28,26 @@ export const menuItems = pgTable('menu_items', {
 
 export const addons = pgTable('addons', {
   id: serial().primaryKey(),
-  menuItemId: integer('menu_item_id')
+  shopId: integer('shop_id')
     .notNull()
-    .references(() => menuItems.id, { onDelete: 'cascade' }),
+    .references(() => shops.id, { onDelete: 'cascade' }),
   name: text().notNull(),
   price: integer().notNull().default(0),
 })
+
+/** Which shop add-ons a dish offers. */
+export const menuItemAddons = pgTable(
+  'menu_item_addons',
+  {
+    menuItemId: integer('menu_item_id')
+      .notNull()
+      .references(() => menuItems.id, { onDelete: 'cascade' }),
+    addonId: integer('addon_id')
+      .notNull()
+      .references(() => addons.id, { onDelete: 'cascade' }),
+  },
+  (t) => [primaryKey({ columns: [t.menuItemId, t.addonId] })],
+)
 
 export const people = pgTable('people', {
   id: serial().primaryKey(),

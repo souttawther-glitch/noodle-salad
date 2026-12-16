@@ -4,7 +4,7 @@
 
 ## Architecture
 
-- `db/schema.ts`: Drizzle schema. Tables: `shops`, `menu_items`, `addons`, `people`, `plans`, `orders` (unique per plan+person), `order_items` (snapshot of name, unit price and chosen add-ons as JSON), and `admin_sessions`.
+- `db/schema.ts`: Drizzle schema. Tables: `shops`, `menu_items`, `addons` (a shop's add-on list, created on their own), `menu_item_addons` (which add-ons a dish offers), `people`, `plans`, `orders` (unique per plan+person), `order_items` (snapshot of name, unit price and chosen add-ons as JSON), and `admin_sessions`.
 - `db/index.ts`: Drizzle client (`drizzle-orm/node-postgres`) using `DATABASE_URL`.
 - `db/migrations/`: generated migrations. Don't edit applied ones. Run `pnpm exec drizzle-kit generate --name <name>` after schema changes. Deploys run `pnpm db:migrate` before the Vite build.
 - `src/lib/api.functions.ts`: **all** server functions (admin auth, CRUD, share-link reads, placing orders). Every admin mutation calls `requireAdmin()`. Prices are always recomputed on the server in `placeOrder`.
@@ -20,7 +20,8 @@
 
 - **Admin auth**: the single admin login (`admin` / password set in `api.functions.ts`, as the owner requested) creates a random session token stored in `admin_sessions` and in an httpOnly cookie `kst_admin` that lasts 30 days. This does not use Netlify Identity because there's only one shared admin.
 - **Access**: only people with a plan's link can order. The token is random, and there's no public list of plans.
-- **Ordering**: one order per person per plan, enforced by a unique index. Names that have already ordered are left out of the dropdown. The admin can delete an order so that person can order again.
+- **Add-ons**: created per shop, separate from dishes. Assign them to dishes that already exist, or leave them unassigned and attach them when a dish is added.
+- **Ordering**: one order per person per plan, enforced by a unique index. Names that have already ordered are left out of the dropdown. While a plan is open, anyone with the share link can edit or delete an order. The admin can delete an order too.
 - **Status**: `open` accepts orders. `confirmed` and `cancelled` lock ordering, and both can be reopened.
 - **Time**: arrival time is stored as a UTC timestamp. The browser converts local date and time input, and all date/time rendering happens after mount so server and client render the same HTML.
 - **Live updates**: the share page and admin plan page poll with `router.invalidate()` (15s and 20s).

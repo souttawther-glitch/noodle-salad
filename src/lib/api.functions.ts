@@ -7,6 +7,7 @@ import { db } from '../../db/index.js'
 import {
   addons,
   adminSessions,
+  menuItemAddons,
   menuItems,
   orderItems,
   orders,
@@ -30,7 +31,7 @@ export type MenuItem = {
   price: number
   addons: MenuAddon[]
 }
-export type Shop = { id: number; name: string; menu: MenuItem[] }
+export type Shop = { id: number; name: string; addons: MenuAddon[]; menu: MenuItem[] }
 export type Person = { id: number; name: string; active: boolean }
 export type PlanSummary = {
   id: number
@@ -45,6 +46,7 @@ export type PlanSummary = {
 }
 export type OrderLine = {
   id: number
+  menuItemId: number | null
   shopName: string
   name: string
   unitPrice: number
@@ -150,16 +152,26 @@ async function loadShops(shopIds?: number[]): Promise<Shop[]> {
     .from(menuItems)
     .where(inArray(menuItems.shopId, shopRows.map((s) => s.id)))
     .orderBy(asc(menuItems.name))
-  const addonRows = itemRows.length
+  const shopIdList = shopRows.map((s) => s.id)
+  const addonRows = await db
+    .select()
+    .from(addons)
+    .where(inArray(addons.shopId, shopIdList))
+    .orderBy(asc(addons.name), asc(addons.id))
+  const itemIds = itemRows.map((i) => i.id)
+  const links = itemIds.length
     ? await db
         .select()
-        .from(addons)
-        .where(inArray(addons.menuItemId, itemRows.map((i) => i.id)))
-        .orderBy(asc(addons.id))
+        .from(menuItemAddons)
+        .where(inArray(menuItemAddons.menuItemId, itemIds))
     : []
+  const addonById = new Map(addonRows.map((a) => [a.id, a]))
   return shopRows.map((s) => ({
     id: s.id,
     name: s.name,
+    addons: addonRows
+      .filter((a) => a.shopId === s.id)
+      .map((a) => ({ id: a.id, name: a.name, price: a.price })),
     menu: itemRows
       .filter((i) => i.shopId === s.id)
       .map((i) => ({
@@ -167,8 +179,10 @@ async function loadShops(shopIds?: number[]): Promise<Shop[]> {
         shopId: i.shopId,
         name: i.name,
         price: i.price,
-        addons: addonRows
-          .filter((a) => a.menuItemId === i.id)
+        addons: links
+          .filter((link) => link.menuItemId === i.id)
+          .map((link) => addonById.get(link.addonId))
+          .filter((a): a is (typeof addonRows)[number] => !!a)
           .map((a) => ({ id: a.id, name: a.name, price: a.price })),
       })),
   }))
@@ -201,6 +215,7 @@ async function loadOrders(planId: number): Promise<PlacedOrder[]> {
       .filter((i) => i.orderId === o.id)
       .map((i) => ({
         id: i.id,
+        menuItemId: i.menuItemId,
         shopName: i.shopName,
         name: i.name,
         unitPrice: i.unitPrice,
@@ -283,6 +298,29 @@ export const deleteShop = createServerFn({ method: 'POST' })
     return { ok: true }
   })
 
+export const saveAddon = createServerFn({ method: 'POST' })
+  .validator(z.object({ id: id.optional(), shopId: id, name, price }))
+  .handler(async ({ data }) => {
+    await requireAdmin()
+    if (data.id) {
+      await db
+        .update(addons)
+        .set({ name: data.name, price: data.price })
+        .where(and(eq(addons.id, data.id), eq(addons.shopId, data.shopId)))
+    } else {
+      await db.insert(addons).values({ shopId: data.shopId, name: data.name, price: data.price })
+    }
+    return { ok: true }
+  })
+
+export const deleteAddon = createServerFn({ method: 'POST' })
+  .validator(z.object({ id }))
+  .handler(async ({ data }) => {
+    await requireAdmin()
+    await db.delete(addons).where(eq(addons.id, data.id))
+    return { ok: true }
+  })
+
 export const saveMenuItem = createServerFn({ method: 'POST' })
   .validator(
     z.object({
@@ -290,18 +328,34 @@ export const saveMenuItem = createServerFn({ method: 'POST' })
       shopId: id,
       name,
       price,
-      addons: z.array(z.object({ name, price })).max(50),
+      addonIds: z.array(id).max(50),
     }),
   )
   .handler(async ({ data }) => {
     await requireAdmin()
+    const addonIds = [...new Set(data.addonIds)]
+    if (addonIds.length) {
+      const owned = await db
+        .select({ id: addons.id })
+        .from(addons)
+        .where(and(eq(addons.shopId, data.shopId), inArray(addons.id, addonIds)))
+      if (owned.length !== addonIds.length) {
+        throw new Error('Choose add-ons from this shop’s list.')
+      }
+    }
     let itemId = data.id
     if (itemId) {
+      const [existing] = await db
+        .select({ id: menuItems.id })
+        .from(menuItems)
+        .where(and(eq(menuItems.id, itemId), eq(menuItems.shopId, data.shopId)))
+        .limit(1)
+      if (!existing) throw new Error('That dish is not on this shop’s menu.')
       await db
         .update(menuItems)
         .set({ name: data.name, price: data.price })
         .where(eq(menuItems.id, itemId))
-      await db.delete(addons).where(eq(addons.menuItemId, itemId))
+      await db.delete(menuItemAddons).where(eq(menuItemAddons.menuItemId, itemId))
     } else {
       const [row] = await db
         .insert(menuItems)
@@ -309,10 +363,10 @@ export const saveMenuItem = createServerFn({ method: 'POST' })
         .returning({ id: menuItems.id })
       itemId = row.id
     }
-    if (data.addons.length) {
+    if (addonIds.length) {
       await db
-        .insert(addons)
-        .values(data.addons.map((a) => ({ menuItemId: itemId, name: a.name, price: a.price })))
+        .insert(menuItemAddons)
+        .values(addonIds.map((addonId) => ({ menuItemId: itemId, addonId })))
     }
     return { ok: true }
   })
@@ -522,13 +576,6 @@ export const placeOrder = createServerFn({ method: 'POST' })
       .limit(1)
     if (!person) throw new Error('Pick your name from the list first.')
 
-    const [already] = await db
-      .select({ id: orders.id })
-      .from(orders)
-      .where(and(eq(orders.planId, plan.id), eq(orders.personId, person.id)))
-      .limit(1)
-    if (already) throw new Error(`${person.name} already ordered for this plan.`)
-
     const shopList = await loadShops(plan.shopIds)
     const menuById = new Map<number, { item: MenuItem; shopName: string }>()
     for (const s of shopList) for (const m of s.menu) menuById.set(m.id, { item: m, shopName: s.name })
@@ -554,19 +601,54 @@ export const placeOrder = createServerFn({ method: 'POST' })
     })
     const total = lines.reduce((s, l) => s + l.lineTotal, 0)
 
-    const inserted = await db
-      .insert(orders)
-      .values({ planId: plan.id, personId: person.id, note: data.note, total })
-      .returning({ id: orders.id })
-      .catch(() => {
-        throw new Error(`${person.name} already ordered for this plan.`)
-      })
-    const orderId = inserted[0].id
-    try {
-      await db.insert(orderItems).values(lines.map((l) => ({ ...l, orderId })))
-    } catch (err) {
-      await db.delete(orders).where(eq(orders.id, orderId))
-      throw err
-    }
-    return { ok: true, total, name: person.name }
+    const updated = await db.transaction(async (tx) => {
+      const [already] = await tx
+        .select({ id: orders.id })
+        .from(orders)
+        .where(and(eq(orders.planId, plan.id), eq(orders.personId, person.id)))
+        .limit(1)
+      let orderId: number
+      if (already) {
+        await tx
+          .update(orders)
+          .set({ note: data.note, total })
+          .where(eq(orders.id, already.id))
+        await tx.delete(orderItems).where(eq(orderItems.orderId, already.id))
+        orderId = already.id
+      } else {
+        const [row] = await tx
+          .insert(orders)
+          .values({ planId: plan.id, personId: person.id, note: data.note, total })
+          .returning({ id: orders.id })
+        orderId = row.id
+      }
+      await tx.insert(orderItems).values(lines.map((l) => ({ ...l, orderId })))
+      return !!already
+    })
+    return { ok: true, total, name: person.name, updated }
+  })
+
+export const deleteShareOrder = createServerFn({ method: 'POST' })
+  .validator(z.object({ token: tokenSchema, orderId: id }))
+  .handler(async ({ data }) => {
+    const [plan] = await db
+      .select()
+      .from(plans)
+      .where(eq(plans.shareToken, data.token))
+      .limit(1)
+    if (!plan) throw new Error('This plan no longer exists.')
+    if (plan.status !== 'open')
+      throw new Error(
+        plan.status === 'cancelled'
+          ? 'This plan was cancelled. 😢'
+          : 'Orders are closed — the admin already confirmed this plan.',
+      )
+    const [order] = await db
+      .select({ id: orders.id })
+      .from(orders)
+      .where(and(eq(orders.id, data.orderId), eq(orders.planId, plan.id)))
+      .limit(1)
+    if (!order) throw new Error('That order is already gone.')
+    await db.delete(orders).where(eq(orders.id, order.id))
+    return { ok: true }
   })

@@ -1,6 +1,6 @@
 import { createFileRoute, notFound, useRouter } from '@tanstack/react-router'
 import { useEffect, useMemo, useState } from 'react'
-import { Minus, Plus, Search, ShoppingBag, Trash2, UtensilsCrossed } from 'lucide-react'
+import { Minus, Pencil, Plus, Search, ShoppingBag, Trash2, UtensilsCrossed } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { BrandMark, StatusBadge } from '@/components/app/brand'
@@ -17,8 +17,9 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet'
 import { Textarea } from '@/components/ui/textarea'
-import { getSharePlan, placeOrder } from '@/lib/api.functions'
-import type { MenuAddon, MenuItem } from '@/lib/api.functions'
+import { ConfirmDialog } from '@/components/admin/confirm-dialog'
+import { deleteShareOrder, getSharePlan, placeOrder } from '@/lib/api.functions'
+import type { MenuAddon, MenuItem, PlacedOrder } from '@/lib/api.functions'
 import { dishEmoji, formatKs, formatPlanDate } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
@@ -70,7 +71,8 @@ function SharePage() {
   const [submitting, setSubmitting] = useState(false)
   const [shopFilter, setShopFilter] = useState<number | 'all'>('all')
   const [query, setQuery] = useState('')
-  const [justOrdered, setJustOrdered] = useState<string | null>(null)
+  const [justOrdered, setJustOrdered] = useState<{ name: string; updated: boolean } | null>(null)
+  const [editing, setEditing] = useState<{ personId: number; name: string } | null>(null)
 
   const isOpen = plan.status === 'open'
 
@@ -82,13 +84,24 @@ function SharePage() {
 
   // If someone else grabbed this name in the meantime, unselect it.
   useEffect(() => {
-    if (personId && !available.some((p) => String(p.id) === personId)) setPersonId('')
-  }, [available, personId])
+    if (!personId) return
+    if (editing && String(editing.personId) === personId) return
+    if (!available.some((p) => String(p.id) === personId)) {
+      setPersonId('')
+      setEditing(null)
+    }
+  }, [available, personId, editing])
 
   const cartCount = cart.reduce((s, l) => s + l.quantity, 0)
   const cartTotal = cart.reduce((s, l) => s + unitPrice(l) * l.quantity, 0)
   const grandTotal = orders.reduce((s, o) => s + o.total, 0)
-  const selectedName = available.find((p) => String(p.id) === personId)?.name
+  const selectedName =
+    (editing && String(editing.personId) === personId ? editing.name : undefined) ??
+    available.find((p) => String(p.id) === personId)?.name
+  const nameOptions =
+    editing && String(editing.personId) === personId
+      ? [{ id: editing.personId, name: editing.name }]
+      : available
 
   const visibleShops = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -101,6 +114,68 @@ function SharePage() {
       .filter((s) => s.menu.length > 0)
   }, [shops, shopFilter, query])
   const totalMenu = shops.reduce((s, x) => s + x.menu.length, 0)
+
+  function cancelEdit() {
+    setEditing(null)
+    setPersonId('')
+    setCart([])
+    setNote('')
+    setCartOpen(false)
+  }
+
+  function startEdit(order: PlacedOrder) {
+    const lines: CartLine[] = []
+    const missing: string[] = []
+    for (const line of order.items) {
+      let found: { item: MenuItem; shopName: string } | undefined
+      for (const shop of shops) {
+        const menuItem = shop.menu.find((m) => m.id === line.menuItemId)
+        if (menuItem) {
+          found = { item: menuItem, shopName: shop.name }
+          break
+        }
+      }
+      if (!found) {
+        missing.push(line.name)
+        continue
+      }
+      const menuItem = found.item
+      const addons = line.addons.flatMap((addon) => {
+        const current = menuItem.addons.find((candidate) => candidate.id === addon.id)
+        return current ? [current] : []
+      })
+      if (addons.length !== line.addons.length) missing.push(`${line.name} add-ons`)
+      const ids = addons.map((addon) => addon.id).sort((a, b) => a - b)
+      const key = `${found.item.id}:${ids.join(',')}`
+      const existing = lines.find((entry) => entry.key === key)
+      if (existing) existing.quantity += line.quantity
+      else lines.push({ key, item: found.item, shopName: found.shopName, addons, quantity: line.quantity })
+    }
+    setEditing({ personId: order.personId, name: order.personName })
+    setPersonId(String(order.personId))
+    setNote(order.note)
+    setCart(lines)
+    setJustOrdered(null)
+    setCartOpen(lines.length > 0)
+    if (missing.length) {
+      toast.message('Some dishes changed since this order', {
+        description: `${missing.join(', ')} couldn’t be loaded. Add them again if you still want them.`,
+      })
+    }
+    document.getElementById('order-heading')?.scrollIntoView({ behavior: 'smooth' })
+  }
+
+  async function removeOrder(order: PlacedOrder) {
+    try {
+      await deleteShareOrder({ data: { token, orderId: order.id } })
+      if (editing?.personId === order.personId) cancelEdit()
+      toast.success(`${order.personName}’s order was removed`)
+      await router.invalidate()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not delete the order.')
+      throw err
+    }
+  }
 
   function addToCart(item: MenuItem, shopName: string, chosen: MenuAddon[], quantity: number) {
     const ids = chosen.map((a) => a.id).sort((a, b) => a - b)
@@ -145,12 +220,17 @@ function SharePage() {
           })),
         },
       })
-      setJustOrdered(res.name)
+      setJustOrdered({ name: res.name, updated: res.updated })
       setCart([])
       setNote('')
       setPersonId('')
+      setEditing(null)
       setCartOpen(false)
-      toast.success(`Order placed for ${res.name}! ${formatKs(res.total)} 🎉`)
+      toast.success(
+        res.updated
+          ? `Order updated for ${res.name}! ${formatKs(res.total)}`
+          : `Order placed for ${res.name}! ${formatKs(res.total)} 🎉`,
+      )
       await router.invalidate()
       document.getElementById('everyone')?.scrollIntoView({ behavior: 'smooth' })
     } catch (err) {
@@ -186,9 +266,13 @@ function SharePage() {
           <div className="animate-pop mb-6 flex items-center gap-3 rounded-3xl bg-success/15 p-4 ring-1 ring-success/30">
             <span className="text-3xl">🎉</span>
             <div className="flex-1">
-              <p className="font-bold">{justOrdered}, you’re in!</p>
+              <p className="font-bold">
+                {justOrdered.updated ? `${justOrdered.name}’s order is updated` : `${justOrdered.name}, you’re in!`}
+              </p>
               <p className="text-sm text-muted-foreground">
-                Ordering for someone else too? Pick their name below.
+                {justOrdered.updated
+                  ? 'The group list already shows the new plate.'
+                  : 'Changed your mind? Edit or delete it in the list below.'}
               </p>
             </div>
             <Button variant="ghost" size="sm" onClick={() => setJustOrdered(null)}>
@@ -222,21 +306,30 @@ function SharePage() {
                   <label htmlFor="person" className="mb-2 flex items-center gap-2 font-display text-lg font-extrabold">
                     <Step n={1} /> Who’s hungry?
                   </label>
-                  {available.length === 0 ? (
+                  {editing && (
+                    <div className="mb-3 flex items-center justify-between gap-2 rounded-2xl bg-accent/30 px-3 py-2">
+                      <p className="text-sm font-bold">Editing {editing.name}’s order</p>
+                      <Button type="button" variant="ghost" size="sm" onClick={cancelEdit}>
+                        Cancel
+                      </Button>
+                    </div>
+                  )}
+                  {nameOptions.length === 0 ? (
                     <p className="rounded-2xl bg-muted p-3 text-sm text-muted-foreground">
-                      Everyone on the list has ordered already. 🙌
+                      Everyone on the list has ordered already. Edit a plate below if someone changed their mind.
                     </p>
                   ) : (
                     <NameSelect
                       id="person"
                       value={personId}
                       onChange={setPersonId}
-                      options={available}
+                      options={nameOptions}
+                      disabled={!!editing}
                     />
                   )}
-                  {available.length > 0 && (
+                  {!editing && available.length > 0 && (
                     <p className="mt-2 text-xs text-muted-foreground">
-                      Names disappear from this list once they’ve ordered.
+                      Already ordered? Use Edit on your plate in the list.
                     </p>
                   )}
                 </div>
@@ -359,7 +452,39 @@ function SharePage() {
             ) : (
               <div className="space-y-3">
                 {orders.map((o) => (
-                  <OrderCard key={o.id} order={o} />
+                  <OrderCard
+                    key={o.id}
+                    order={o}
+                    action={
+                      isOpen ? (
+                        <div className="flex shrink-0">
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={`Edit ${o.personName}'s order`}
+                            onClick={() => startEdit(o)}
+                          >
+                            <Pencil />
+                          </Button>
+                          <ConfirmDialog
+                            trigger={
+                              <Button
+                                variant="ghost"
+                                size="icon-sm"
+                                aria-label={`Delete ${o.personName}'s order`}
+                                className="text-destructive"
+                              >
+                                <Trash2 />
+                              </Button>
+                            }
+                            title={`Delete ${o.personName}’s order?`}
+                            description="Their name goes back on the list and they can order again."
+                            onConfirm={() => removeOrder(o)}
+                          />
+                        </div>
+                      ) : undefined
+                    }
+                  />
                 ))}
                 <div className="flex items-center justify-between rounded-2xl bg-foreground px-4 py-3 text-background">
                   <span className="font-bold">Group total</span>
@@ -422,15 +547,25 @@ function SharePage() {
       <Sheet open={cartOpen} onOpenChange={setCartOpen}>
         <SheetContent side="bottom" className="mx-auto max-h-[92dvh] max-w-xl rounded-t-3xl">
           <SheetHeader className="pb-0">
-            <SheetTitle className="font-display text-2xl font-extrabold">Your plate 🍽️</SheetTitle>
-            <SheetDescription>Check everything, then send it to the group order.</SheetDescription>
+            <SheetTitle className="font-display text-2xl font-extrabold">
+              {editing ? `${editing.name}’s plate` : 'Your plate'} 🍽️
+            </SheetTitle>
+            <SheetDescription>
+              {editing ? 'Change the dishes, then update the group order.' : 'Check everything, then send it to the group order.'}
+            </SheetDescription>
           </SheetHeader>
           <div className="flex-1 space-y-4 overflow-y-auto px-4">
             <div>
               <label htmlFor="cart-person" className="mb-1.5 block text-sm font-bold">
                 Ordering as
               </label>
-              <NameSelect id="cart-person" value={personId} onChange={setPersonId} options={available} />
+              <NameSelect
+                id="cart-person"
+                value={personId}
+                onChange={setPersonId}
+                options={nameOptions}
+                disabled={!!editing}
+              />
             </div>
             <ul className="divide-y divide-border rounded-2xl bg-card ring-1 ring-border">
               {cart.map((l) => (
@@ -477,7 +612,11 @@ function SharePage() {
               <span className="font-display text-2xl font-extrabold">{formatKs(cartTotal)}</span>
             </div>
             <Button size="lg" onClick={submit} disabled={submitting || cart.length === 0}>
-              {submitting ? 'Sending to the kitchen…' : `Place order${selectedName ? ` for ${selectedName}` : ''} 🚀`}
+              {submitting
+                ? 'Sending to the kitchen…'
+                : editing
+                  ? `Update order for ${editing.name}`
+                  : `Place order${selectedName ? ` for ${selectedName}` : ''} 🚀`}
             </Button>
           </SheetFooter>
         </SheetContent>
@@ -527,17 +666,20 @@ function NameSelect({
   value,
   onChange,
   options,
+  disabled = false,
 }: {
   id: string
   value: string
   onChange: (v: string) => void
   options: { id: number; name: string }[]
+  disabled?: boolean
 }) {
   return (
     <div className="relative">
       <select
         id={id}
         value={value}
+        disabled={disabled}
         onChange={(e) => onChange(e.target.value)}
         className={cn(
           'h-12 w-full appearance-none rounded-xl border border-input bg-card pr-10 pl-4 text-base font-semibold shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50',
